@@ -1,0 +1,621 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot } from 'firebase/firestore';
+import { 
+  Activity, 
+  User, 
+  Calendar, 
+  Save, 
+  FileSpreadsheet, 
+  FileText, 
+  TrendingUp, 
+  Camera,
+  Weight,
+  CheckCircle2,
+  AlertCircle,
+  Plus,
+  Clock,
+  Heart,
+  Printer,
+  Sparkles,
+  BrainCircuit,
+  Stethoscope,
+  X
+} from 'lucide-react';
+
+// --- Configuración de Firebase ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'clinica-gestion-pro';
+
+// --- Funciones de Utilidad ---
+const loadScript = (src) => {
+  return new Promise((resolve, reject) => {
+    if (document.querySelector(`script[src="${src}"]`)) return resolve();
+    const script = document.createElement('script');
+    script.src = src;
+    script.async = true;
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+};
+
+const getDaysInMonth = (date) => new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+
+// --- Ayudante de API Gemini ---
+const callGemini = async (prompt, systemInstruction) => {
+  const apiKey = ""; // Clave proporcionada por el entorno
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+  
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    systemInstruction: { parts: [{ text: systemInstruction }] }
+  };
+
+  const fetchWithRetry = async (retries = 5, delay = 1000) => {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) throw new Error('API Error');
+      return await response.json();
+    } catch (err) {
+      if (retries > 0) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        return fetchWithRetry(retries - 1, delay * 2);
+      }
+      throw err;
+    }
+  };
+
+  const result = await fetchWithRetry();
+  return result.candidates?.[0]?.content?.parts?.[0]?.text || "No se pudo generar el análisis.";
+};
+
+// --- COMPONENTE: ShiftRow ---
+const ShiftRow = memo(({ day, shift, initialData, onSave }) => {
+  const [localData, setLocalData] = useState(initialData);
+
+  useEffect(() => {
+    setLocalData(initialData);
+  }, [initialData]);
+
+  const handleChange = (field, value) => {
+    setLocalData(prev => ({ ...prev, [field]: value }));
+  };
+
+  const handleBlur = () => {
+    if (JSON.stringify(localData) !== JSON.stringify(initialData)) {
+      onSave(day, shift, localData);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-5 gap-1 p-2 bg-white border-b border-slate-100 items-center hover:bg-slate-50 transition-colors">
+      <div className="flex flex-col gap-1">
+        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded w-fit uppercase tracking-tighter ${shift === 'M' ? 'bg-blue-100 text-blue-700' : shift === 'T' ? 'bg-orange-100 text-orange-700' : 'bg-purple-100 text-purple-700'}`}>
+          {shift === 'M' ? 'Mañana' : shift === 'T' ? 'Tarde' : 'Noche'}
+        </span>
+        <div className="flex items-center gap-1 text-[9px] text-slate-400 font-bold">
+          <Clock className="w-2.5 h-2.5" />
+          <input 
+            type="time" 
+            className="bg-transparent border-none p-0 w-full focus:ring-0 outline-none font-bold" 
+            value={localData.time || ''} 
+            onChange={(e) => handleChange('time', e.target.value)}
+            onBlur={handleBlur}
+          />
+        </div>
+      </div>
+      <div className="relative">
+        <input 
+          type="number" placeholder="Sis." 
+          className="w-full border rounded-xl p-2 text-xs text-center font-bold focus:ring-2 focus:ring-blue-500 outline-none bg-slate-50/50" 
+          value={localData.sys || ''} 
+          onChange={(e) => handleChange('sys', e.target.value)} 
+          onBlur={handleBlur}
+        />
+        <span className="absolute right-1 bottom-0.5 text-[6px] font-black text-slate-300">mmHg</span>
+      </div>
+      <div className="relative">
+        <input 
+          type="number" placeholder="Dia." 
+          className="w-full border rounded-xl p-2 text-xs text-center font-bold focus:ring-2 focus:ring-blue-500 outline-none bg-slate-50/50" 
+          value={localData.dia || ''} 
+          onChange={(e) => handleChange('dia', e.target.value)} 
+          onBlur={handleBlur}
+        />
+        <span className="absolute right-1 bottom-0.5 text-[6px] font-black text-slate-300">mmHg</span>
+      </div>
+      <div className="relative">
+        <input 
+          type="number" placeholder="FC" 
+          className="w-full border rounded-xl p-2 text-xs text-center font-bold focus:ring-2 focus:ring-red-500 outline-none bg-red-50/30" 
+          value={localData.hr || ''} 
+          onChange={(e) => handleChange('hr', e.target.value)} 
+          onBlur={handleBlur}
+        />
+        <span className="absolute right-1 bottom-0.5 text-[6px] font-black text-red-300">lat/min</span>
+      </div>
+      {shift === 'M' ? (
+        <div className="relative">
+          <input 
+            type="number" placeholder="Kg" 
+            className="w-full border rounded-xl p-2 text-xs text-center font-bold focus:ring-2 focus:ring-green-500 outline-none bg-green-50/50" 
+            value={localData.weight || ''} 
+            onChange={(e) => handleChange('weight', e.target.value)} 
+            onBlur={handleBlur}
+          />
+          <span className="absolute right-1 bottom-0.5 text-[6px] font-black text-green-600">kg</span>
+        </div>
+      ) : <div className="h-8 bg-slate-50/30 rounded-xl border border-dashed border-slate-200" />}
+    </div>
+  );
+});
+
+// --- COMPONENTE: ClinicalSVGChart ---
+const ClinicalSVGChart = memo(({ startDay, endDay, svgRef, records, userId, currentMonth }) => {
+  const width = 800;
+  const height = 400;
+  const padding = { top: 60, right: 40, bottom: 80, left: 60 };
+  const chartWidth = width - padding.left - padding.right;
+  const chartHeight = height - padding.top - padding.bottom;
+  const daysCount = endDay - startDay + 1;
+  const dx = chartWidth / (daysCount * 3);
+  const getY = (val) => padding.top + chartHeight - ((val - 40) / (250 - 40)) * chartHeight;
+
+  const bpRects = [];
+  const hrPoints = [];
+  const shiftLabels = [];
+
+  for (let d = startDay; d <= endDay; d++) {
+    ['M', 'T', 'N'].forEach((shift, sIdx) => {
+      const id = `${userId}-${currentMonth.getFullYear()}-${String(currentMonth.getMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}-${shift}`;
+      const data = records[id];
+      const x = padding.left + ((d - startDay) * 3 + sIdx) * dx + dx/2;
+
+      shiftLabels.push(
+        <text key={`l-${id}`} x={x} y={height - padding.bottom + 20} textAnchor="middle" fontSize="8" fontWeight="bold" fill="#94a3b8">
+          {shift}
+        </text>
+      );
+
+      if (data?.sys && data?.dia) {
+        const ySys = getY(data.sys);
+        const yDia = getY(data.dia);
+        bpRects.push(
+          <g key={`bp-${id}`}>
+             <rect x={x - 4} y={Math.min(ySys, yDia)} width={8} height={Math.max(4, Math.abs(yDia - ySys))} fill="#3b82f6" fillOpacity="0.4" stroke="#2563eb" strokeWidth="1" />
+             <line x1={x-7} y1={ySys} x2={x+7} y2={ySys} stroke="#2563eb" strokeWidth="2" />
+             <line x1={x-7} y1={yDia} x2={x+7} y2={yDia} stroke="#2563eb" strokeWidth="2" />
+             <text x={x} y={ySys - 5} textAnchor="middle" fontSize="7" fontWeight="black" fill="#1e40af">{data.sys}</text>
+             <text x={x} y={yDia + 10} textAnchor="middle" fontSize="7" fontWeight="black" fill="#1e40af">{data.dia}</text>
+          </g>
+        );
+      }
+      if (data?.hr) {
+        const yHr = getY(data.hr);
+        hrPoints.push({ x, y: yHr, val: data.hr });
+      }
+    });
+  }
+
+  const hrPath = hrPoints.length > 1 ? hrPoints.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') : '';
+
+  return (
+    <div ref={svgRef} className="bg-white p-2 rounded-[2rem] border border-slate-100 overflow-visible">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto">
+        {[40, 70, 100, 130, 160, 190, 220, 250].map(v => (
+          <g key={v}>
+            <line x1={padding.left} y1={getY(v)} x2={width - padding.right} y2={getY(v)} stroke="#f1f5f9" strokeWidth="1" />
+            <text x={padding.left - 12} y={getY(v) + 4} textAnchor="end" fontSize="10" fontWeight="bold" fill="#94a3b8">{v}</text>
+          </g>
+        ))}
+        
+        {Array.from({ length: daysCount }).map((_, i) => {
+          const xDay = padding.left + (i * 3) * dx;
+          return (
+            <g key={i}>
+              <line x1={xDay} y1={padding.top} x2={xDay} y2={height - padding.bottom} stroke="#f1f5f9" strokeWidth="1.5" />
+              <text x={xDay + (1.5 * dx)} y={height - padding.bottom + 45} textAnchor="middle" fontSize="12" fontWeight="black" fill="#1e293b">Día {startDay + i}</text>
+            </g>
+          );
+        })}
+        
+        {shiftLabels}
+        {bpRects}
+        {hrPath && <path d={hrPath} fill="none" stroke="#ef4444" strokeWidth="2.5" strokeLinejoin="round" />}
+        {hrPoints.map((p, i) => (
+          <g key={i}>
+            <circle cx={p.x} cy={p.y} r="4" fill="#ef4444" stroke="white" strokeWidth="2" />
+            <text x={p.x} y={p.y + 12} textAnchor="middle" fontSize="7" fontWeight="black" fill="#b91c1c">{p.val}</text>
+          </g>
+        ))}
+        
+        <g transform={`translate(${padding.left}, 25)`}>
+          <rect x="0" y="0" width="12" height="12" fill="#3b82f6" fillOpacity="0.4" stroke="#2563eb" />
+          <text x="18" y="10" fontSize="10" fontWeight="black" fill="#475569">Presión Arterial (mmHg)</text>
+          <circle cx="170" cy="6" r="4" fill="#ef4444" />
+          <line x1="160" y1="6" x2="180" y2="6" stroke="#ef4444" strokeWidth="2" />
+          <text x="188" y="10" fontSize="10" fontWeight="black" fill="#475569">Frecuencia Cardíaca (lat/min)</text>
+        </g>
+      </svg>
+    </div>
+  );
+});
+
+// --- COMPONENTE PRINCIPAL ---
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [patient, setPatient] = useState({ 
+    name: '', 
+    age: '', 
+    gender: 'No especificado', 
+    photo: '' 
+  });
+  const [records, setRecords] = useState({});
+  const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState('profile'); 
+  const [summary, setSummary] = useState(null);
+  
+  // AI States
+  const [aiResult, setAiResult] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [showAiModal, setShowAiModal] = useState(false);
+
+  const chartRefQ1 = useRef(null);
+  const chartRefQ2 = useRef(null);
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) { console.error(err); }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const patientDocRef = doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'data');
+    getDoc(patientDocRef).then(snap => {
+      if (snap.exists()) {
+        const data = snap.data();
+        setPatient(data);
+        if (data.name) setView('entry');
+      }
+      setLoading(false);
+    });
+
+    const recordsColRef = collection(db, 'artifacts', appId, 'public', 'data', 'medical_records');
+    const unsubRecords = onSnapshot(recordsColRef, (snap) => {
+      const data = {};
+      snap.forEach(docSnap => {
+        const record = docSnap.data();
+        if (record.userId === user.uid) {
+          data[docSnap.id] = record;
+        }
+      });
+      setRecords(data);
+      calculateSummary(Object.values(data));
+    });
+    return () => unsubRecords();
+  }, [user]);
+
+  const handlePhotoUpload = (e) => {
+    const file = e.target.files[0];
+    if (file) {
+      if (file.size > 800000) {
+        alert("Imagen demasiado grande.");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onloadend = () => setPatient(prev => ({ ...prev, photo: reader.result }));
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const calculateSummary = (dataArray) => {
+    const now = new Date().getTime();
+    const last7Days = dataArray.filter(r => (now - r.timestamp) / (1000 * 60 * 60 * 24) <= 7);
+    if (last7Days.length === 0) return setSummary(null);
+    const validBp = last7Days.filter(r => r.sys && r.dia);
+    const validHr = last7Days.filter(r => r.hr);
+    const avgSys = validBp.reduce((acc, c) => acc + Number(c.sys), 0) / validBp.length || 0;
+    const avgDia = validBp.reduce((acc, c) => acc + Number(c.dia), 0) / validBp.length || 0;
+    const avgHr = validHr.reduce((acc, c) => acc + Number(c.hr), 0) / validHr.length || 0;
+    setSummary({ bp: avgSys ? `${Math.round(avgSys)}/${Math.round(avgDia)}` : '--/--', hr: Math.round(avgHr) || '--' });
+  };
+
+  const handleSaveRecord = useCallback(async (day, shift, inputData) => {
+    if (!user) return;
+    const dateStr = `${currentMonth.getFullYear()}-${String(currentMonth.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const recordId = `${user.uid}-${dateStr}-${shift}`;
+    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'medical_records', recordId);
+    try {
+      await setDoc(docRef, {
+        ...inputData,
+        userId: user.uid,
+        day, shift,
+        month: currentMonth.getMonth(),
+        year: currentMonth.getFullYear(),
+        timestamp: new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day).getTime()
+      }, { merge: true });
+    } catch (err) { console.error(err); }
+  }, [user, currentMonth]);
+
+  // --- IA ✨ ---
+  const handleAiAnalysis = async (mode) => {
+    setAiLoading(true);
+    setAiResult(null);
+    setShowAiModal(true);
+    
+    const monthlyData = Object.values(records)
+      .filter(r => r.month === currentMonth.getMonth() && r.year === currentMonth.getFullYear())
+      .sort((a, b) => a.timestamp - b.timestamp);
+
+    const context = `Paciente: ${patient.name}, Edad: ${patient.age}, Sexo: ${patient.gender}. 
+    Registros del mes: ${JSON.stringify(monthlyData.map(r => ({ d: r.day, s: r.shift, bp: `${r.sys}/${r.dia}`, hr: r.hr, w: r.weight })))}`;
+
+    let prompt = "";
+    let systemPrompt = "Actúa como un experto en enfermería y cardiología clínica.";
+
+    if (mode === 'trends') {
+      prompt = `Analiza las tendencias hemodinámicas de este paciente basándote en estos datos: ${context}. Identifica picos hipertensivos, variabilidad del pulso y tendencias de peso. Proporciona una conclusión profesional.`;
+      systemPrompt += " Sé conciso, profesional y detecta riesgos médicos.";
+    } else if (mode === 'advice') {
+      prompt = `Basado en los siguientes datos: ${context}, genera una lista de 5 consejos de estilo de vida, dieta y autocuidado personalizados para este paciente específico.`;
+      systemPrompt += " Usa un tono empático pero informativo para el paciente.";
+    } else if (mode === 'narrative') {
+      prompt = `Genera un borrador narrativo de 'Evolución de Enfermería' para el expediente clínico usando estos datos: ${context}. Resumen del estado actual del paciente en este mes.`;
+      systemPrompt += " Usa lenguaje técnico de enfermería (ej. Normotenso, Taquicárdico, etc).";
+    }
+
+    try {
+      const response = await callGemini(prompt, systemPrompt);
+      setAiResult(response);
+    } catch (err) {
+      setAiResult("Error al procesar el análisis IA ✨.");
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const exportToPDF = async () => {
+    try {
+      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+      const { jsPDF } = window.jspdf;
+      const pdf = new jsPDF('l', 'mm', 'a4'); 
+      const monthStr = currentMonth.toLocaleString('es-ES', { month: 'long', year: 'numeric' }).toUpperCase();
+
+      const capture = async (ref, title) => {
+        const canvas = await window.html2canvas(ref.current, { scale: 3, useCORS: true });
+        const imgData = canvas.toDataURL('image/png');
+        pdf.setFontSize(18);
+        pdf.setTextColor(30, 64, 175); 
+        pdf.text("REPORTE CLÍNICO DE SIGNOS VITALES", 148, 15, { align: 'center' });
+        pdf.setDrawColor(226, 232, 240);
+        pdf.line(15, 20, 282, 20);
+        pdf.setFontSize(11);
+        pdf.setTextColor(71, 85, 105); 
+        pdf.text(`PACIENTE: ${patient.name.toUpperCase()}`, 15, 28);
+        pdf.text(`EDAD: ${patient.age} AÑOS | SEXO: ${patient.gender.toUpperCase()}`, 15, 34);
+        pdf.setFontSize(13);
+        pdf.setTextColor(15, 23, 42); 
+        pdf.text(`${title} - ${monthStr}`, 148, 45, { align: 'center' });
+        const pdfWidth = 267; 
+        const pdfHeight = (pdf.getImageProperties(imgData).height * pdfWidth) / pdf.getImageProperties(imgData).width;
+        pdf.addImage(imgData, 'PNG', 15, 55, pdfWidth, pdfHeight);
+        pdf.setFontSize(9);
+        pdf.text("Nurse Flow Medical Analytics", 148, 195, { align: 'center' });
+      };
+
+      await capture(chartRefQ1, "1ra QUINCENA (DÍAS 1-15)");
+      pdf.addPage();
+      await capture(chartRefQ2, "2da QUINCENA (DÍA 16 - FIN)");
+      pdf.save(`Reporte_${patient.name}_${monthStr.replace(/\s/g, '_')}.pdf`);
+    } catch (err) { console.error(err); }
+  };
+
+  const monthRange = useMemo(() => {
+    const start = new Date(2025, 7, 1); // --- ACTUALIZADO: AGOSTO 2025 (Mes 7 es Agosto, 0-indexed) ---
+    const months = [];
+    let current = new Date(start);
+    while (current <= new Date()) {
+      months.push(new Date(current));
+      current.setMonth(current.getMonth() + 1);
+    }
+    return months.reverse();
+  }, []);
+
+  if (loading) return (
+    <div className="flex flex-col items-center justify-center h-screen bg-slate-50">
+      <Activity className="w-16 h-16 text-blue-600 animate-pulse" />
+      <p className="mt-4 font-black text-slate-400 uppercase tracking-widest">Sincronizando Nurse Flow...</p>
+    </div>
+  );
+
+  const daysInMonth = getDaysInMonth(currentMonth);
+
+  return (
+    <div className="min-h-screen bg-slate-50 font-sans text-slate-800 pb-12">
+      <header className="bg-white border-b sticky top-0 z-30 shadow-sm">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="bg-blue-600 p-2 rounded-xl"><Activity className="text-white w-6 h-6" /></div>
+            <div>
+              <h1 className="text-lg font-black tracking-tighter">NURSE FLOW</h1>
+              <p className="text-[10px] text-blue-600 font-black uppercase">Análisis Clínico Pro</p>
+            </div>
+          </div>
+          <nav className="flex bg-slate-100 p-1 rounded-[1.5rem] gap-1">
+            {['entry', 'charts', 'profile'].map((v) => (
+              <button key={v} onClick={() => setView(v)} className={`px-5 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all ${view === v ? 'bg-white shadow-md text-blue-600' : 'text-slate-400'}`}>
+                {v === 'entry' ? 'Registros' : v === 'charts' ? 'Gráficas' : 'Perfil'}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 py-8">
+        {/* Status Hero */}
+        <div className="bg-gradient-to-br from-slate-900 to-indigo-950 rounded-[3rem] p-8 text-white mb-8 shadow-2xl flex flex-col md:flex-row items-center justify-between gap-8 relative overflow-hidden">
+          <div className="absolute -right-20 -top-20 w-64 h-64 bg-blue-500/10 rounded-full blur-3xl"></div>
+          <div className="flex items-center gap-6 z-10">
+            <div className="w-24 h-24 rounded-[2.5rem] border-4 border-white/20 overflow-hidden bg-white/10 flex items-center justify-center relative shadow-2xl">
+              {patient.photo ? <img src={patient.photo} className="w-full h-full object-cover" /> : <User className="w-12 h-12 text-white/30" />}
+              <button onClick={() => setView('profile')} className="absolute bottom-0 right-0 bg-blue-500 p-1.5 rounded-lg border-2 border-slate-900 shadow-xl"><Camera className="w-3 h-3" /></button>
+            </div>
+            <div>
+              <h2 className="text-3xl font-black uppercase tracking-tight">{patient.name || 'Sin Identidad'}</h2>
+              <div className="flex gap-4 mt-2">
+                <span className="bg-white/10 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border border-white/5 backdrop-blur-sm">{patient.age || '--'} Años</span>
+                <span className="bg-white/10 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border border-white/5 backdrop-blur-sm">{patient.gender}</span>
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-col md:flex-row gap-4 z-10">
+            {summary && (
+              <div className="flex gap-4">
+                <div className="bg-white/5 p-4 rounded-[1.5rem] border border-white/10 text-center min-w-[110px] backdrop-blur-md shadow-xl">
+                  <p className="text-[10px] uppercase text-blue-300 font-black mb-1">Media PA</p>
+                  <p className="text-xl font-black">{summary.bp}</p>
+                </div>
+                <div className="bg-white/5 p-4 rounded-[1.5rem] border border-white/10 text-center min-w-[110px] backdrop-blur-md shadow-xl">
+                  <p className="text-[10px] uppercase text-red-300 font-black mb-1">Media FC</p>
+                  <p className="text-xl font-black">{summary.hr}</p>
+                </div>
+              </div>
+            )}
+            <div className="flex gap-2">
+              <button onClick={() => handleAiAnalysis('trends')} className="bg-indigo-600/50 hover:bg-indigo-600 p-4 rounded-3xl border border-white/10 transition-all flex flex-col items-center justify-center min-w-[80px]">
+                <BrainCircuit className="w-6 h-6 text-indigo-200" />
+                <span className="text-[8px] font-black uppercase mt-1 tracking-widest">IA ✨</span>
+              </button>
+              <button onClick={() => handleAiAnalysis('advice')} className="bg-emerald-600/50 hover:bg-emerald-600 p-4 rounded-3xl border border-white/10 transition-all flex flex-col items-center justify-center min-w-[80px]">
+                <Sparkles className="w-6 h-6 text-emerald-200" />
+                <span className="text-[8px] font-black uppercase mt-1 tracking-widest">Tips ✨</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {view === 'profile' && (
+          <div className="max-w-2xl mx-auto bg-white rounded-[2.5rem] shadow-xl p-10 border">
+            <h3 className="text-2xl font-black mb-10 uppercase tracking-tighter flex items-center gap-3"><User className="text-blue-600" /> Ficha del Paciente</h3>
+            <div className="space-y-8">
+              <div className="flex flex-col items-center gap-4 py-8 bg-slate-50 rounded-[2rem] border-2 border-dashed border-slate-200">
+                <div className="w-44 h-44 rounded-[3rem] overflow-hidden bg-white border-8 border-white shadow-2xl cursor-pointer" onClick={() => fileInputRef.current?.click()}>
+                  {patient.photo ? <img src={patient.photo} className="w-full h-full object-cover" /> : <Plus className="w-10 h-10 text-slate-200 m-auto h-full flex items-center justify-center" />}
+                </div>
+                <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handlePhotoUpload} />
+              </div>
+              <div className="grid gap-6">
+                <input type="text" className="w-full border-2 border-slate-50 rounded-2xl p-4 font-bold bg-slate-50/50 outline-none focus:border-blue-500" value={patient.name} onChange={(e) => setPatient({...patient, name: e.target.value})} placeholder="Nombre Completo" />
+                <div className="grid grid-cols-2 gap-6">
+                  <input type="number" placeholder="Edad" className="border-2 border-slate-50 rounded-2xl p-4 font-bold bg-slate-50/50 outline-none focus:border-blue-500" value={patient.age} onChange={(e) => setPatient({...patient, age: e.target.value})} />
+                  <select className="border-2 border-slate-50 rounded-2xl p-4 font-bold bg-slate-50/50 outline-none focus:border-blue-500" value={patient.gender} onChange={(e) => setPatient({...patient, gender: e.target.value})}>
+                    <option value="Masculino">Masculino</option><option value="Femenino">Femenino</option><option value="Otro">Otro</option>
+                  </select>
+                </div>
+              </div>
+              <button onClick={async () => { await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'profile', 'data'), patient); setView('entry'); }} className="w-full bg-blue-600 text-white py-5 rounded-[2rem] font-black uppercase shadow-xl hover:bg-blue-700 transition-all active:scale-95">Guardar Expediente</button>
+            </div>
+          </div>
+        )}
+
+        {view === 'entry' && (
+          <div className="bg-white rounded-[3rem] shadow-xl overflow-hidden border">
+            <div className="p-8 bg-slate-50 border-b flex flex-col md:flex-row items-center justify-between gap-6">
+              <h3 className="text-2xl font-black uppercase tracking-tight">{currentMonth.toLocaleString('es-ES', { month: 'long', year: 'numeric' })}</h3>
+              <div className="flex gap-2">
+                <button onClick={() => handleAiAnalysis('narrative')} className="bg-blue-100 text-blue-600 px-5 py-3 rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-blue-200 transition-colors flex items-center gap-2"><Stethoscope className="w-4 h-4" /> Evolución IA ✨</button>
+                <select className="border-2 rounded-[1.5rem] px-6 py-3 font-black text-xs uppercase bg-white outline-none focus:border-blue-500" value={currentMonth.toISOString()} onChange={(e) => setCurrentMonth(new Date(e.target.value))}>
+                  {monthRange.map(m => <option key={m.toISOString()} value={m.toISOString()}>{m.toLocaleString('es-ES', { month: 'short', year: 'numeric' }).toUpperCase()}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="overflow-x-auto min-w-[750px]">
+              <div className="grid grid-cols-5 gap-1 p-5 bg-slate-900 text-[10px] font-black text-slate-400 uppercase tracking-widest">
+                <div>Turno / Hora</div><div className="text-center">Sis (mmHg)</div><div className="text-center">Dia (mmHg)</div><div className="text-center">FC (lat/min)</div><div className="text-center">Peso (kg)</div>
+              </div>
+              <div className="h-[55vh] overflow-y-auto custom-scrollbar bg-slate-50/20">
+                {Array.from({ length: daysInMonth }).map((_, i) => {
+                  const day = i + 1;
+                  return (
+                    <div key={day} className="mb-4">
+                      <div className="bg-white px-8 py-2 text-[11px] font-black text-blue-600/60 border-y uppercase tracking-widest">Día {day}</div>
+                      {['M', 'T', 'N'].map(shift => (
+                        <ShiftRow key={`${day}-${shift}`} day={day} shift={shift} initialData={records[`${user?.uid}-${currentMonth.getFullYear()}-${String(currentMonth.getMonth()+1).padStart(2,'0')}-${String(day).padStart(2,'0')}-${shift}`] || {}} onSave={handleSaveRecord} />
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === 'charts' && (
+          <div className="bg-white p-10 rounded-[3rem] shadow-xl border">
+            <div className="flex items-center justify-between mb-12">
+              <h3 className="text-3xl font-black uppercase tracking-tighter">Monitoreo Gráfico</h3>
+              <button onClick={exportToPDF} className="bg-red-600 text-white px-10 py-4 rounded-[1.5rem] text-[10px] font-black uppercase shadow-xl hover:bg-red-700 transition-all flex items-center gap-3"><Printer className="w-5 h-5" /> Exportar Reporte Horizontal (A4)</button>
+            </div>
+            <div className="space-y-20">
+              <section>
+                <h4 className="text-sm font-black uppercase tracking-widest mb-8 text-blue-600">1ra Quincena - {currentMonth.toLocaleString('es-ES', { month: 'long', year: 'numeric' }).toUpperCase()}</h4>
+                <ClinicalSVGChart startDay={1} endDay={15} svgRef={chartRefQ1} records={records} userId={user?.uid} currentMonth={currentMonth} />
+              </section>
+              <section>
+                <h4 className="text-sm font-black uppercase tracking-widest mb-8 text-indigo-600">2da Quincena - {currentMonth.toLocaleString('es-ES', { month: 'long', year: 'numeric' }).toUpperCase()}</h4>
+                <ClinicalSVGChart startDay={16} endDay={daysInMonth} svgRef={chartRefQ2} records={records} userId={user?.uid} currentMonth={currentMonth} />
+              </section>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* AI Modal ✨ */}
+      {showAiModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-2xl rounded-[2.5rem] shadow-2xl overflow-hidden">
+            <div className="bg-slate-900 p-8 text-white flex justify-between items-center border-b border-white/10">
+              <div className="flex items-center gap-4">
+                <div className="bg-blue-600 p-2.5 rounded-2xl"><BrainCircuit className="w-6 h-6" /></div>
+                <div><h4 className="text-xl font-black uppercase tracking-tight">Asistente Clínico IA ✨</h4><p className="text-[10px] font-black text-blue-300 uppercase tracking-widest">Powered by Gemini Pro</p></div>
+              </div>
+              <button onClick={() => setShowAiModal(false)} className="p-2 hover:bg-white/10 rounded-full transition-colors"><X /></button>
+            </div>
+            <div className="p-8 max-h-[70vh] overflow-y-auto custom-scrollbar">
+              {aiLoading ? <div className="flex flex-col items-center justify-center py-12 gap-4"><BrainCircuit className="w-16 h-16 text-blue-600 animate-pulse" /><p className="font-black text-slate-400 uppercase tracking-widest text-xs animate-pulse">Analizando constantes vitales...</p></div> : <div className="bg-blue-50 p-6 rounded-3xl border border-blue-100 text-slate-700 font-medium whitespace-pre-line leading-relaxed">{aiResult}</div>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <footer className="text-center py-16"><div className="flex items-center justify-center gap-3 text-[10px] font-black text-slate-200 uppercase tracking-[0.5em]"><Heart className="w-4 h-4 text-red-500/20" /> Nurse Flow Medical Analytics 2026</div></footer>
+      <style>{`.custom-scrollbar::-webkit-scrollbar { width: 5px; } .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; } input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }`}</style>
+    </div>
+  );
+};
+
+export default App;

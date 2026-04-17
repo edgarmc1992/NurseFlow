@@ -1,0 +1,21 @@
+// Import the functions you need from the SDKs you need
+import { initializeApp } from "firebase/app";
+import { getAnalytics } from "firebase/analytics";
+// TODO: Add SDKs for Firebase products that you want to use
+// https://firebase.google.com/docs/web/setup#available-libraries
+
+// Your web app's Firebase configuration
+// For Firebase JS SDK v7.20.0 and later, measurementId is optional
+const firebaseConfig = {
+  apiKey: "AIzaSyBTsnhdhY6YqVnhLbBr5aqRriT73kGYoE0",
+  authDomain: "nurseflow-db.firebaseapp.com",
+  projectId: "nurseflow-db",
+  storageBucket: "nurseflow-db.firebasestorage.app",
+  messagingSenderId: "346151860868",
+  appId: "1:346151860868:web:33175cb7131efaf83ba0d1",
+  measurementId: "G-WB3G7TL3H0"
+};
+
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
+const analytics = getAnalytics(app);
