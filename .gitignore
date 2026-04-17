@@ -7,3 +7,6 @@ dist/
 .idea/
 .vscode/
 coverage/
+service-account.json
+.firebaserc
+.firebase/
