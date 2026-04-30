@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Limpiar Pacientes Duplicados - NurseFlow</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 1000px; margin: 40px auto; padding: 20px; background: #f8fafc; }
+    .card { background: white; border-radius: 16px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    h1 { color: #1e40af; font-size: 20px; margin-bottom: 8px; }
+    h2 { color: #1e40af; font-size: 16px; margin-top: 20px; margin-bottom: 8px; }
+    .status { margin-top: 16px; padding: 12px; border-radius: 8px; font-size: 13px; }
+    .success { background: #dcfce7; color: #166534; }
+    .error { background: #fee2e2; color: #991b1b; }
+    .info { background: #dbeafe; color: #1e40af; }
+    .warning { background: #fef3c7; color: #92400e; }
+    button { background: #2563eb; color: white; border: none; padding: 12px 24px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; margin: 5px; }
+    button:hover { background: #1d4ed8; }
+    button.delete { background: #dc2626; }
+    button.delete:hover { background: #b91c1c; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+    .hidden { display: none; }
+    #loginBtn { background: #4285F4; display: inline-flex; align-items: center; gap: 8px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { padding: 10px; text-align: left; border-bottom: 1px solid #e2e8f0; }
+    th { background: #f1f5f9; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Limpiar Pacientes Duplicados</h1>
+    <p>Esta página muestra todos tus pacientes y te permite eliminar los duplicados sin registros.</p>
+    <div id="loginSection">
+      <button id="loginBtn">
+        <svg width="18" height="18" viewBox="0 0 24 24"><path fill="white" d="M12.545,10.239v3.821h5.445c-0.712,2.315-2.647,3.972-5.445,3.972c-3.332,0-6.033-2.701-6.033-6.032s2.701-6.032,6.033-6.032c1.498,0,2.866,0.549,3.921,1.453l2.814-2.814C17.503,2.988,15.139,2,12.545,2C7.021,2,2.543,6.477,2.543,12s4.478,10,10.002,10c8.396,0,10.249-7.85,9.426-11.748L12.545,10.239z"/></svg>
+        Iniciar sesión
+      </button>
+    </div>
+    <div id="authStatus" class="status info hidden"></div>
+  </div>
+
+  <div id="content" class="hidden">
+    <div class="card">
+      <h2>Tus Pacientes</h2>
+      <button onclick="loadPatients()">Recargar lista</button>
+      <div id="patientsList"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+    import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+    import { getFirestore, collection, getDocs, query, where, deleteDoc, doc, getDocsFromCache, getDocsFromServer } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBTsnhdhY6YqVnhLbBr5aqRriT73kGYoE0",
+      authDomain: "nurseflow-db.firebaseapp.com",
+      projectId: "nurseflow-db",
+      storageBucket: "nurseflow-db.firebasestorage.app",
+      messagingSenderId: "346151860868",
+      appId: "1:346151860868:web:33175cb7131efaf83ba0d1"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const provider = new GoogleAuthProvider();
+    let currentUser = null;
+
+    document.getElementById('loginBtn').addEventListener('click', async function() {
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (error) {
+        console.error('Login error:', error);
+        document.getElementById('authStatus').className = 'status error';
+        document.getElementById('authStatus').textContent = 'Error: ' + error.message;
+      }
+    });
+
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        currentUser = user;
+        document.getElementById('loginSection').classList.add('hidden');
+        document.getElementById('authStatus').classList.remove('hidden');
+        document.getElementById('authStatus').className = 'status success';
+        document.getElementById('authStatus').innerHTML = `✅ Conectado: <strong>${user.email}</strong>`;
+        document.getElementById('content').classList.remove('hidden');
+        await loadPatients();
+      }
+    });
+
+    window.loadPatients = async function() {
+      if (!currentUser) return;
+
+      const div = document.getElementById('patientsList');
+      div.innerHTML = '<div class="status info">Cargando pacientes...</div>';
+
+      try {
+        // Get all patients for this user
+        const q = query(collection(db, 'patients'), where('ownerId', '==', currentUser.uid));
+        const snap = await getDocs(q);
+
+        if (snap.empty) {
+          div.innerHTML = '<div class="status warning">No tienes pacientes</div>';
+          return;
+        }
+
+        // Count records for each patient
+        const patients = [];
+        for (const d of snap.docs) {
+          const patientData = d.data();
+
+          // Count medical records
+          const recordsQ = query(collection(db, 'medical_records'), where('patientId', '==', d.id));
+          const recordsSnap = await getDocs(recordsQ);
+
+          // Count citas
+          const citasQ = query(collection(db, 'citas'), where('patientId', '==', d.id));
+          const citasSnap = await getDocs(citasQ);
+
+          patients.push({
+            id: d.id,
+            name: patientData.name,
+            createdAt: patientData.createdAt,
+            recordsCount: recordsSnap.size,
+            citasCount: citasSnap.size,
+            hasData: recordsSnap.size > 0 || citasSnap.size > 0
+          });
+        }
+
+        // Group by name
+        const grouped = {};
+        patients.forEach(p => {
+          if (!grouped[p.name]) grouped[p.name] = [];
+          grouped[p.name].push(p);
+        });
+
+        let html = '<table><tr><th>Nombre</th><th>ID</th><th>Registros</th><th>Citas</th><th>Acción</th></tr>';
+
+        Object.keys(grouped).sort().forEach(name => {
+          const list = grouped[name];
+          const isDuplicate = list.length > 1;
+
+          list.forEach((p, idx) => {
+            const rowClass = isDuplicate ? 'style="background:#fef3c7"' : '';
+            const badge = p.hasData
+              ? '<span style="color:green;font-weight:bold;">✅ Tiene datos</span>'
+              : '<span style="color:red;font-weight:bold;">❌ Sin datos</span>';
+
+            html += `<tr ${rowClass}>`;
+            html += `<td>${name} ${isDuplicate ? `(Duplicado ${idx+1})` : ''}</td>`;
+            html += `<td><code>${p.id}</code></td>`;
+            html += `<td>${p.recordsCount} registros</td>`;
+            html += `<td>${p.citasCount} citas</td>`;
+            html += `<td>`;
+            if (!p.hasData && isDuplicate) {
+              html += `<button class="delete" onclick="deletePatient('${p.id}', '${name.replace(/'/g, "\\'")}')">Eliminar</button>`;
+            } else if (!p.hasData) {
+              html += `<span style="color:#999;">Único - no eliminar</span>`;
+            } else {
+              html += `<span style="color:green;">Conservar</span>`;
+            }
+            html += `</td></tr>`;
+          });
+        });
+
+        html += '</table>';
+        html += '<div class="status info" style="margin-top:10px;">Los pacientes en amarillo son duplicados. Solo se pueden eliminar los que NO tienen datos.</div>';
+
+        div.innerHTML = html;
+
+      } catch (err) {
+        console.error('Error:', err);
+        div.innerHTML = `<div class="status error">Error: ${err.message}</div>`;
+      }
+    };
+
+    window.deletePatient = async function(patientId, patientName) {
+      if (!confirm(`¿Estás seguro de eliminar el paciente "${patientName}" (ID: ${patientId})? Esta acción no se puede deshacer.`)) {
+        return;
+      }
+
+      try {
+        await deleteDoc(doc(db, 'patients', patientId));
+        alert('Paciente eliminado correctamente');
+        loadPatients();
+      } catch (err) {
+        console.error('Delete error:', err);
+        alert('Error al eliminar: ' + err.message);
+      }
+    };
+  </script>
+</body>
+</html>

@@ -1,4 +1,8 @@
 {
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
   "hosting": {
     "public": "dist",
     "ignore": [
@@ -6,7 +10,57 @@
       "**/.*",
       "**/node_modules/**"
     ],
+    "headers": [
+      {
+        "source": "**/*.@(js|js.map)",
+        "headers": [{ "key": "Content-Type", "value": "application/javascript" }]
+      },
+      {
+        "source": "**/*.@(css|css.map)",
+        "headers": [{ "key": "Content-Type", "value": "text/css" }]
+      },
+      {
+        "source": "**/*.json",
+        "headers": [{ "key": "Content-Type", "value": "application/json" }]
+      }
+    ],
     "rewrites": [
+      {
+        "source": "/migrar.html",
+        "destination": "/migrar.html"
+      },
+      {
+        "source": "/diagnostico.html",
+        "destination": "/diagnostico.html"
+      },
+      {
+        "source": "/migrar-registros.html",
+        "destination": "/migrar-registros.html"
+      },
+      {
+        "source": "/actualizar-patientid.html",
+        "destination": "/actualizar-patientid.html"
+      },
+      {
+        "source": "/corregir-patientid.html",
+        "destination": "/corregir-patientid.html"
+      },
+      {
+        "source": "/ver-ids.html",
+        "destination": "/ver-ids.html"
+      },
+      {
+        "source": "/renombrar-ids.html",
+        "destination": "/renombrar-ids.html"
+      },
+      {
+        "source": "/ver-registros.html",
+        "destination": "/ver-registros.html"
+      },
+      {
+        "source": "/limpiar-duplicados.html",
+        "destination": "/limpiar-duplicados.html"
+      },
       {
         "source": "**",
         "destination": "/index.html"

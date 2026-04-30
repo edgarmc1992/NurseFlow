@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Migrar Paciente - NurseFlow</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 700px; margin: 40px auto; padding: 20px; background: #f8fafc; }
+    .card { background: white; border-radius: 16px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    h1 { color: #1e40af; font-size: 20px; margin-bottom: 8px; }
+    h2 { color: #1e40af; font-size: 16px; margin-top: 20px; margin-bottom: 8px; }
+    p { color: #64748b; font-size: 14px; margin-bottom: 16px; }
+    button { background: #2563eb; color: white; border: none; padding: 12px 24px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; }
+    button:hover { background: #1d4ed8; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+    .status { margin-top: 16px; padding: 12px; border-radius: 8px; font-size: 13px; }
+    .success { background: #dcfce7; color: #166534; }
+    .error { background: #fee2e2; color: #991b1b; }
+    .info { background: #dbeafe; color: #1e40af; }
+    .warning { background: #fef3c7; color: #92400e; }
+    pre { background: #f1f5f9; padding: 12px; border-radius: 8px; font-size: 11px; overflow-x: auto; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+    ol { color: #475569; font-size: 14px; line-height: 1.8; }
+    a { color: #2563eb; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Migrar Paciente a Colección Compartida</h1>
+    <p>Este script migrará tu paciente actual de <code>users/{uid}/patients</code> a la colección compartida <code>patients</code> con <code>allowedUsers</code>.</p>
+
+    <div class="status warning">
+      <strong>Importante:</strong> Tus datos NO se perderán. La migración copia los datos a la nueva ubicación y actualiza las referencias.
+    </div>
+
+    <div id="authStatus" class="status info">Iniciando autenticación...</div>
+
+    <div id="migrationSection" class="hidden">
+      <button id="migrateBtn" onclick="migratePatient()">Migrar Paciente Ahora</button>
+    </div>
+
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <h2>¿Cómo compartir con otra persona?</h2>
+    <ol>
+      <li><strong>Primero ejecuta la migración</strong> usando el botón de arriba.</li>
+      <li>Entra a <a href="https://nurseflow-db.web.app" target="_blank">nurseflow-db.web.app</a> e inicia sesión con tu cuenta de Google.</li>
+      <li>En el dropdown del paciente, verás la opción <strong>"Compartir Paciente"</strong>.</li>
+      <li>Ingresa el email de la persona (debe ser el mismo que usará para iniciar sesión).</li>
+      <li>La otra persona entra a la app y se loguea con SU cuenta de Google (ese email).</li>
+      <li>¡Listo! Ambos podrán ver y editar los datos del mismo paciente.</li>
+    </ol>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+    import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+    import { getFirestore, collection, getDocs, query, where, doc, addDoc, writeBatch } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBTsnhdhY6YqVnhLbBr5aqRriT73kGYoE0",
+      authDomain: "nurseflow-db.firebaseapp.com",
+      projectId: "nurseflow-db",
+      storageBucket: "nurseflow-db.firebasestorage.app",
+      messagingSenderId: "346151860868",
+      appId: "1:346151860868:web:33175cb7131efaf83ba0d1"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const provider = new GoogleAuthProvider();
+
+    const authStatusDiv = document.getElementById('authStatus');
+    const migrationSection = document.getElementById('migrationSection');
+    const migrateBtn = document.getElementById('migrateBtn');
+    const statusDiv = document.getElementById('status');
+
+    let currentUser = null;
+
+    function showStatus(msg, type = 'info') {
+      statusDiv.innerHTML = `<div class="status ${type}">${msg}</div>`;
+    }
+
+    // Try to sign in with Google Popup
+    async function signIn() {
+      try {
+        authStatusDiv.className = 'status info';
+        authStatusDiv.textContent = 'Iniciando sesión con Google...';
+
+        await signInWithPopup(auth, provider);
+      } catch (err) {
+        console.error('Auth error:', err);
+        authStatusDiv.className = 'status error';
+        authStatusDiv.innerHTML = `Error de autenticación: ${err.message}<br><br>
+          <button onclick="window.location.reload()">Reintentar</button>`;
+      }
+    }
+
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        currentUser = user;
+        currentUserEmail = user.email;
+        authStatusDiv.className = 'status success';
+        authStatusDiv.innerHTML = `✅ Autenticado como: <strong>${user.email}</strong>`;
+        migrationSection.classList.remove('hidden');
+
+        // Check if already migrated
+        try {
+          const patientsColRef = collection(db, 'patients');
+          const q = query(patientsColRef, where('ownerId', '==', user.uid));
+          const snap = await getDocs(q);
+          if (!snap.empty) {
+            showStatus('Ya tienes pacientes en la colección compartida. Migración no necesaria.', 'success');
+            migrateBtn.disabled = true;
+            migrateBtn.textContent = 'Ya Migrado';
+          }
+        } catch (err) {
+          console.error('Check error:', err);
+        }
+      } else {
+        authStatusDiv.className = 'status info';
+        authStatusDiv.innerHTML = 'Iniciando sesión con Google...';
+        signIn();
+      }
+    });
+
+    window.migratePatient = async function() {
+      if (!currentUser) {
+        showStatus('Debes iniciar sesión primero', 'error');
+        return;
+      }
+
+      migrateBtn.disabled = true;
+      migrateBtn.textContent = 'Migrando...';
+
+      try {
+        // Step 1: Get patient from old location
+        const oldPatientsRef = collection(db, 'users', currentUser.uid, 'patients');
+        const snap = await getDocs(oldPatientsRef);
+
+        if (snap.empty) {
+          showStatus('No se encontraron pacientes en la ubicación antigua.', 'error');
+          migrateBtn.disabled = false;
+          migrateBtn.textContent = 'Reintentar';
+          return;
+        }
+
+        let migrated = 0;
+        const results = [];
+
+        for (const patientDoc of snap.docs) {
+          const patientData = patientDoc.data();
+          const oldId = patientDoc.id;
+
+          const newPatientRef = await addDoc(collection(db, 'patients'), {
+            ...patientData,
+            ownerId: currentUser.uid,
+            allowedUsers: [currentUser.uid],
+            authorizedEmails: [currentUser.email.toLowerCase()],
+            createdAtEmail: currentUser.email || 'unknown',
+            migratedFrom: `users/${currentUser.uid}/patients/${oldId}`,
+            migratedAt: new Date().toISOString()
+          });
+
+          results.push({ oldId, newId: newPatientRef.id, name: patientData.name });
+          migrated++;
+        }
+
+        // Step 2: Update medical_records
+        const recordsRef = collection(db, 'medical_records');
+        const recordsQuery = query(recordsRef, where('userId', '==', currentUser.uid));
+        const recordsSnap = await getDocs(recordsQuery);
+
+        let recordsUpdated = 0;
+        const batch = writeBatch(db);
+
+        for (const recordDoc of recordsSnap.docs) {
+          const recordId = recordDoc.id;
+          if (results.length === 1) {
+            batch.update(doc(db, 'medical_records', recordId), {
+              patientId: results[0].newId
+            });
+            recordsUpdated++;
+          }
+        }
+
+        await batch.commit();
+
+        // Step 3: Update citas
+        const citasRef = collection(db, 'citas');
+        const citasQuery = query(citasRef, where('userId', '==', currentUser.uid));
+        const citasSnap = await getDocs(citasQuery);
+
+        let citasUpdated = 0;
+        const batchCitas = writeBatch(db);
+
+        for (const citaDoc of citasSnap.docs) {
+          const citaId = citaDoc.id;
+          if (results.length === 1) {
+            batchCitas.update(doc(db, 'citas', citaId), {
+              patientId: results[0].newId
+            });
+            citasUpdated++;
+          }
+        }
+
+        await batchCitas.commit();
+
+        showStatus(`
+          <strong>¡Migración completada!</strong><br>
+          Pacientes migrados: ${migrated}<br>
+          Registros actualizados: ${recordsUpdated}<br>
+          Citas actualizadas: ${citasUpdated}<br><br>
+          <details>
+            <summary>Ver detalles</summary>
+            <pre>${JSON.stringify(results, null, 2)}</pre>
+          </details>
+        `, 'success');
+
+        migrateBtn.textContent = 'Migración Completada';
+
+        setTimeout(() => {
+          window.location.href = 'https://nurseflow-db.web.app';
+        }, 3000);
+
+      } catch (err) {
+        console.error(err);
+        showStatus(`Error: ${err.message}`, 'error');
+        migrateBtn.disabled = false;
+        migrateBtn.textContent = 'Reintentar';
+      }
+    };
+  </script>
+</body>
+</html>

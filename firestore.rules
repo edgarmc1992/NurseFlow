@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper function to check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Helper function to check if user is owner or allowed
+    function isAllowed(resourcePath) {
+      return resourcePath.data.ownerId == request.auth.uid ||
+             (resourcePath.data.allowedUsers is list && request.auth.uid in resourcePath.data.allowedUsers);
+    }
+
+    // PATIENTS - Shared collection
+    match /patients/{patientId} {
+      // Allow read if authenticated (owner or in allowedUsers checked client-side)
+      allow read: if isAuthenticated();
+
+      // Allow create if authenticated and ownerId matches
+      allow create: if isAuthenticated() &&
+                    request.resource.data.ownerId == request.auth.uid;
+
+      // Allow update if user is owner or in allowedUsers
+      allow update: if isAuthenticated() &&
+                    (resource.data.ownerId == request.auth.uid ||
+                     (resource.data.allowedUsers is list && request.auth.uid in resource.data.allowedUsers));
+
+      // Allow delete if user is owner
+      allow delete: if isAuthenticated() &&
+                    resource.data.ownerId == request.auth.uid;
+    }
+
+    // MEDICAL_RECORDS - Allow migration for authenticated users
+    match /medical_records/{recordId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // CITAS - Allow migration for authenticated users
+    match /citas/{citaId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Legacy user-based collections (for migration)
+    match /users/{userId}/patients/{patientId} {
+      allow read, write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/medical_records/{recordId} {
+      allow read, write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/citas/{citaId} {
+      allow read, write: if isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Legacy user profile
+    match /users/{userId}/profile/{document} {
+      allow read, write: if isAuthenticated() && request.auth.uid == userId;
+    }
+  }
+}

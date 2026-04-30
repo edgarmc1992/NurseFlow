@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Diagnóstico - NurseFlow</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 40px auto; padding: 20px; background: #f8fafc; }
+    .card { background: white; border-radius: 16px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    h1 { color: #1e40af; font-size: 20px; margin-bottom: 8px; }
+    h2 { color: #1e40af; font-size: 16px; margin-top: 20px; margin-bottom: 8px; }
+    .status { margin-top: 16px; padding: 12px; border-radius: 8px; font-size: 13px; }
+    .success { background: #dcfce7; color: #166534; }
+    .error { background: #fee2e2; color: #991b1b; }
+    .info { background: #dbeafe; color: #1e40af; }
+    .warning { background: #fef3c7; color: #92400e; }
+    pre { background: #f1f5f9; padding: 12px; border-radius: 8px; font-size: 11px; overflow-x: auto; max-height: 300px; overflow-y: auto; }
+    button { background: #2563eb; color: white; border: none; padding: 12px 24px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; margin: 5px; }
+    button:hover { background: #1d4ed8; }
+    .hidden { display: none; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { padding: 8px; text-align: left; border-bottom: 1px solid #e2e8f0; font-size: 12px; }
+    th { background: #f1f5f9; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Diagnóstico de Datos</h1>
+    <div id="authSection">
+      <button id="loginBtn" style="background: #4285F4; display: inline-flex; align-items: center; gap: 8px;">
+        <svg width="18" height="18" viewBox="0 0 24 24"><path fill="white" d="M12.545,10.239v3.821h5.445c-0.712,2.315-2.647,3.972-5.445,3.972c-3.332,0-6.033-2.701-6.033-6.032s2.701-6.032,6.033-6.032c1.498,0,2.866,0.549,3.921,1.453l2.814-2.814C17.503,2.988,15.139,2,12.545,2C7.021,2,2.543,6.477,2.543,12s4.478,10,10.002,10c8.396,0,10.249-7.85,9.426-11.748L12.545,10.239z"/></svg>
+        Iniciar sesión con Google
+      </button>
+    </div>
+    <div id="authStatus" class="status info hidden"></div>
+  </div>
+
+  <div id="diagnostic" class="hidden">
+    <div class="card">
+      <h2>Pacientes en users/{uid}/patients (antigua ubicación)</h2>
+      <div id="oldPatients"></div>
+    </div>
+
+    <div class="card">
+      <h2>Pacientes en patients (nueva ubicación)</h2>
+      <div id="newPatients"></div>
+    </div>
+
+    <div class="card">
+      <h2>Medical Records por userId</h2>
+      <div id="medicalRecords"></div>
+    </div>
+
+    <div class="card">
+      <h2>Citas por userId</h2>
+      <div id="citas"></div>
+    </div>
+
+    <div class="card">
+      <h2>Acciones</h2>
+      <button id="fixRecordsBtn">Actualizar medical_records con patientId</button>
+      <button id="fixCitasBtn">Actualizar citas con patientId</button>
+      <div id="actionStatus"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+    import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+    import { getFirestore, collection, getDocs, query, where, doc, writeBatch } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBTsnhdhY6YqVnhLbBr5aqRriT73kGYoE0",
+      authDomain: "nurseflow-db.firebaseapp.com",
+      projectId: "nurseflow-db",
+      storageBucket: "nurseflow-db.firebasestorage.app",
+      messagingSenderId: "346151860868",
+      appId: "1:346151860868:web:33175cb7131efaf83ba0d1"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const provider = new GoogleAuthProvider();
+    let currentUser = null;
+
+    // Login button
+    document.getElementById('loginBtn').addEventListener('click', async function() {
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (error) {
+        console.error('Login error:', error);
+        document.getElementById('authStatus').className = 'status error';
+        document.getElementById('authStatus').textContent = 'Error: ' + error.message;
+      }
+    });
+
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        currentUser = user;
+        document.getElementById('authSection').classList.add('hidden');
+        document.getElementById('authStatus').classList.remove('hidden');
+        document.getElementById('authStatus').className = 'status success';
+        document.getElementById('authStatus').innerHTML = `✅ Conectado: <strong>${user.email}</strong> (UID: ${user.uid})`;
+        document.getElementById('diagnostic').classList.remove('hidden');
+
+        await loadDiagnostic();
+      }
+    });
+
+    async function loadDiagnostic() {
+      // Old patients
+      const oldPatientsSnap = await getDocs(collection(db, 'users', currentUser.uid, 'patients'));
+      const oldDiv = document.getElementById('oldPatients');
+      if (oldPatientsSnap.empty) {
+        oldDiv.innerHTML = '<div class="status info">No hay pacientes en ubicación antigua</div>';
+      } else {
+        let html = '<table><tr><th>ID</th><th>Nombre</th></tr>';
+        oldPatientsSnap.forEach(d => {
+          const data = d.data();
+          html += `<tr><td>${d.id}</td><td>${data.name || 'N/A'}</td></tr>`;
+        });
+        html += '</table>';
+        oldDiv.innerHTML = html;
+      }
+
+      // New patients
+      const q = query(collection(db, 'patients'), where('ownerId', '==', currentUser.uid));
+      const newPatientsSnap = await getDocs(q);
+      const newDiv = document.getElementById('newPatients');
+      if (newPatientsSnap.empty) {
+        newDiv.innerHTML = '<div class="status warning">No hay pacientes en nueva ubicación con tu ownerId</div>';
+      } else {
+        let html = '<table><tr><th>ID</th><th>Nombre</th><th>allowedUsers</th></tr>';
+        newPatientsSnap.forEach(d => {
+          const data = d.data();
+          html += `<tr><td>${d.id}</td><td>${data.name || 'N/A'}</td><td>${JSON.stringify(data.allowedUsers || [])}</td></tr>`;
+        });
+        html += '</table>';
+        newDiv.innerHTML = html;
+      }
+
+      // Medical records - check all records (no filter)
+      const recordsSnap = await getDocs(collection(db, 'medical_records'));
+      const recordsDiv = document.getElementById('medicalRecords');
+      if (recordsSnap.empty) {
+        recordsDiv.innerHTML = '<div class="status info">No hay medical_records en la base de datos</div>';
+      } else {
+        let html = '<table><tr><th>ID</th><th>userId</th><th>patientId</th><th>day</th></tr>';
+        let needUpdate = 0;
+        recordsSnap.forEach(d => {
+          const data = d.data();
+          const hasPatientId = data.patientId ? '✅' : '❌';
+          if (!data.patientId) needUpdate++;
+          html += `<tr><td>${d.id.substring(0,8)}...</td><td>${data.userId || 'N/A'}</td><td>${hasPatientId} ${data.patientId || 'SIN patientId'}</td><td>${data.day || 'N/A'}</td></tr>`;
+        });
+        html += '</table>';
+        if (needUpdate > 0) {
+          html += `<div class="status warning">${needUpdate} registros necesitan actualizar patientId</div>`;
+        } else {
+          html += `<div class="status success">Todos los registros tienen patientId</div>`;
+        }
+        recordsDiv.innerHTML = html;
+      }
+
+      // Citas - check all records
+      const citasSnap = await getDocs(collection(db, 'citas'));
+      const citasDiv = document.getElementById('citas');
+      if (citasSnap.empty) {
+        citasDiv.innerHTML = '<div class="status info">No hay citas en la base de datos</div>';
+      } else {
+        let html = '<table><tr><th>ID</th><th>userId</th><th>patientId</th><th>date</th></tr>';
+        let needUpdate = 0;
+        citasSnap.forEach(d => {
+          const data = d.data();
+          const hasPatientId = data.patientId ? '✅' : '❌';
+          if (!data.patientId) needUpdate++;
+          html += `<tr><td>${d.id.substring(0,8)}...</td><td>${data.userId || 'N/A'}</td><td>${hasPatientId} ${data.patientId || 'SIN patientId'}</td><td>${data.date || 'N/A'}</td></tr>`;
+        });
+        html += '</table>';
+        if (needUpdate > 0) {
+          html += `<div class="status warning">${needUpdate} citas necesitan actualizar patientId</div>`;
+        } else {
+          html += `<div class="status success">Todas las citas tienen patientId</div>`;
+        }
+        citasDiv.innerHTML = html;
+      }
+    }
+
+    // Fix medical records button
+    document.getElementById('fixRecordsBtn').addEventListener('click', async function() {
+      const statusDiv = document.getElementById('actionStatus');
+      try {
+        statusDiv.innerHTML = '<div class="status info">Leyendo medical_records...</div>';
+
+        // Get the first patient from new location
+        const q = query(collection(db, 'patients'), where('ownerId', '==', currentUser.uid));
+        const patientsSnap = await getDocs(q);
+
+        if (patientsSnap.empty) {
+          statusDiv.innerHTML = '<div class="status error">No hay pacientes en nueva ubicación</div>';
+          return;
+        }
+
+        const patientId = patientsSnap.docs[0].id;
+        console.log('Using patientId:', patientId);
+
+        // Get medical records by userId (this is allowed by security rules)
+        statusDiv.innerHTML = '<div class="status info">Obteniendo medical_records...</div>';
+        const recordsQ = query(collection(db, 'medical_records'), where('userId', '==', currentUser.uid));
+        const recordsSnap = await getDocs(recordsQ);
+        console.log('Total records with userId:', recordsSnap.size);
+
+        const batch = writeBatch(db);
+        let count = 0;
+        recordsSnap.forEach(d => {
+          const data = d.data();
+          if (!data.patientId) {
+            batch.update(d.ref, { patientId });
+            count++;
+            console.log('Will update record:', d.id);
+          }
+        });
+
+        if (count === 0) {
+          statusDiv.innerHTML = '<div class="status success">✅ Todos los medical_records ya tienen patientId</div>';
+          return;
+        }
+
+        statusDiv.innerHTML = '<div class="status info">Actualizando ' + count + ' registros...</div>';
+        await batch.commit();
+        statusDiv.innerHTML = `<div class="status success">✅ ${count} medical_records actualizados con patientId: ${patientId.substring(0,8)}...</div>`;
+
+        setTimeout(() => loadDiagnostic(), 1000);
+      } catch (err) {
+        console.error('Error:', err);
+        statusDiv.innerHTML = `<div class="status error">Error: ${err.message}</div>`;
+      }
+    });
+
+    // Fix citas button
+    document.getElementById('fixCitasBtn').addEventListener('click', async function() {
+      const statusDiv = document.getElementById('actionStatus');
+      try {
+        statusDiv.innerHTML = '<div class="status info">Leyendo citas...</div>';
+
+        const q = query(collection(db, 'patients'), where('ownerId', '==', currentUser.uid));
+        const patientsSnap = await getDocs(q);
+
+        if (patientsSnap.empty) {
+          statusDiv.innerHTML = '<div class="status error">No hay pacientes en nueva ubicación</div>';
+          return;
+        }
+
+        const patientId = patientsSnap.docs[0].id;
+
+        statusDiv.innerHTML = '<div class="status info">Obteniendo citas...</div>';
+        const citasQ = query(collection(db, 'citas'), where('userId', '==', currentUser.uid));
+        const citasSnap = await getDocs(citasQ);
+        console.log('Total citas with userId:', citasSnap.size);
+
+        const batch = writeBatch(db);
+        let count = 0;
+        citasSnap.forEach(d => {
+          const data = d.data();
+          if (!data.patientId) {
+            batch.update(d.ref, { patientId });
+            count++;
+            console.log('Will update cita:', d.id);
+          }
+        });
+
+        if (count === 0) {
+          statusDiv.innerHTML = '<div class="status success">✅ Todas las citas ya tienen patientId</div>';
+          return;
+        }
+
+        statusDiv.innerHTML = '<div class="status info">Actualizando ' + count + ' citas...</div>';
+        await batch.commit();
+        statusDiv.innerHTML = `<div class="status success">✅ ${count} citas actualizadas con patientId: ${patientId.substring(0,8)}...</div>`;
+
+        setTimeout(() => loadDiagnostic(), 1000);
+      } catch (err) {
+        console.error('Error:', err);
+        statusDiv.innerHTML = `<div class="status error">Error: ${err.message}</div>`;
+      }
+    });
+  </script>
+</body>
+</html>

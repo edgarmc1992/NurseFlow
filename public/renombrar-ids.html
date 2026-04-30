@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Renombrar IDs - NurseFlow</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 1000px; margin: 40px auto; padding: 20px; background: #f8fafc; }
+    .card { background: white; border-radius: 16px; padding: 24px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); margin-bottom: 20px; }
+    h1 { color: #1e40af; font-size: 20px; margin-bottom: 8px; }
+    h2 { color: #1e40af; font-size: 16px; margin-top: 20px; margin-bottom: 8px; }
+    .status { margin-top: 16px; padding: 12px; border-radius: 8px; font-size: 13px; }
+    .success { background: #dcfce7; color: #166534; }
+    .error { background: #fee2e2; color: #991b1b; }
+    .info { background: #dbeafe; color: #1e40af; }
+    .warning { background: #fef3c7; color: #92400e; }
+    button { background: #2563eb; color: white; border: none; padding: 12px 24px; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 14px; margin: 5px; }
+    button:hover { background: #1d4ed8; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+    .hidden { display: none; }
+    #loginBtn { background: #4285F4; display: inline-flex; align-items: center; gap: 8px; }
+    progress { width: 100%; height: 20px; margin: 10px 0; }
+    .preview { max-height: 300px; overflow-y: auto; font-size: 11px; font-family: monospace; background: #f1f5f9; padding: 10px; border-radius: 8px; margin: 10px 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Renombrar IDs de Registros</h1>
+    <p>Este script cambiará los IDs de los documentos para que empiecen con el ID del paciente en lugar del UID del usuario.</p>
+    <p><strong>ID correcto (paciente):</strong> <code id="correctId"></code></p>
+    <p><strong>ID incorrecto (usuario):</strong> <code id="incorrectId"></code></p>
+    <div id="loginSection">
+      <button id="loginBtn">
+        <svg width="18" height="18" viewBox="0 0 24 24"><path fill="white" d="M12.545,10.239v3.821h5.445c-0.712,2.315-2.647,3.972-5.445,3.972c-3.332,0-6.033-2.701-6.033-6.032s2.701-6.032,6.033-6.032c1.498,0,2.866,0.549,3.921,1.453l2.814-2.814C17.503,2.988,15.139,2,12.545,2C7.021,2,2.543,6.477,2.543,12s4.478,10,10.002,10c8.396,0,10.249-7.85,9.426-11.748L12.545,10.239z"/></svg>
+        Iniciar sesión con Google
+      </button>
+    </div>
+    <div id="authStatus" class="status info hidden"></div>
+  </div>
+
+  <div id="content" class="hidden">
+    <div class="card">
+      <h2>Registros a Renombrar</h2>
+      <div id="preview"></div>
+      <button id="scanBtn">Buscar registros</button>
+    </div>
+
+    <div class="card">
+      <h2>Ejecutar</h2>
+      <button id="renameRecordsBtn" disabled>Renombrar Medical Records</button>
+      <button id="renameCitasBtn" disabled>Renombrar Citas</button>
+      <progress id="progress" class="hidden" max="100" value="0"></progress>
+      <div id="status" class="hidden"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+    import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+    import { getFirestore, collection, getDocs, query, where, writeBatch, doc, setDoc, getDoc, deleteDoc } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyBTsnhdhY6YqVnhLbBr5aqRriT73kGYoE0",
+      authDomain: "nurseflow-db.firebaseapp.com",
+      projectId: "nurseflow-db",
+      storageBucket: "nurseflow-db.firebasestorage.app",
+      messagingSenderId: "346151860868",
+      appId: "1:346151860868:web:33175cb7131efaf83ba0d1"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const provider = new GoogleAuthProvider();
+    let currentUser = null;
+    let correctPatientId = null;
+    let incorrectUserId = null;
+    let recordsToRename = [];
+    let citasToRename = [];
+
+    document.getElementById('loginBtn').addEventListener('click', async function() {
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (error) {
+        console.error('Login error:', error);
+        document.getElementById('authStatus').className = 'status error';
+        document.getElementById('authStatus').textContent = 'Error: ' + error.message;
+      }
+    });
+
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        currentUser = user;
+        incorrectUserId = user.uid;
+        document.getElementById('loginSection').classList.add('hidden');
+        document.getElementById('authStatus').classList.remove('hidden');
+        document.getElementById('authStatus').className = 'status success';
+        document.getElementById('authStatus').innerHTML = `✅ Conectado: <strong>${user.email}</strong>`;
+        document.getElementById('content').classList.remove('hidden');
+        document.getElementById('correctId').textContent = 'HuT4NBfp7fohBGGC5qXq';
+        document.getElementById('incorrectId').textContent = user.uid;
+      }
+    });
+
+    document.getElementById('scanBtn').addEventListener('click', async function() {
+      const preview = document.getElementById('preview');
+      preview.innerHTML = '<div class="status info">Buscando registros...</div>';
+
+      // Get correct patient ID
+      const patientQ = query(collection(db, 'patients'), where('ownerId', '==', currentUser.uid));
+      const patientSnap = await getDocs(patientQ);
+      if (!patientSnap.empty) {
+        correctPatientId = patientSnap.docs[0].id;
+      }
+
+      // Find medical records with incorrect ID prefix
+      const recordsSnap = await getDocs(collection(db, 'medical_records'));
+      recordsToRename = [];
+      recordsSnap.forEach(d => {
+        if (d.id.startsWith(incorrectUserId)) {
+          const newId = d.id.replace(incorrectUserId, correctPatientId);
+          recordsToRename.push({ oldId: d.id, newId, data: d.data() });
+        }
+      });
+
+      // Find citas with incorrect ID prefix
+      const citasSnap = await getDocs(collection(db, 'citas'));
+      citasToRename = [];
+      citasSnap.forEach(d => {
+        if (d.id.startsWith(incorrectUserId)) {
+          const newId = d.id.replace(incorrectUserId, correctPatientId);
+          citasToRename.push({ oldId: d.id, newId, data: d.data() });
+        }
+      });
+
+      let html = '<div class="preview">';
+      html += `<strong>Medical Records a renombrar:</strong> ${recordsToRename.length}<br>`;
+      if (recordsToRename.length > 0) {
+        html += '<table style="width:100%"><tr><th>ID Actual</th><th>Nuevo ID</th><th>day</th><th>shift</th></tr>';
+        recordsToRename.slice(0, 20).forEach(r => {
+          html += `<tr><td>${r.oldId}</td><td>${r.newId}</td><td>${r.data.day || 'N/A'}</td><td>${r.data.shift || 'N/A'}</td></tr>`;
+        });
+        if (recordsToRename.length > 20) html += `<tr><td colspan="4">...y ${recordsToRename.length - 20} más</td></tr>`;
+        html += '</table>';
+      }
+      html += `<br><strong>Citas a renombrar:</strong> ${citasToRename.length}<br>`;
+      if (citasToRename.length > 0) {
+        html += '<table style="width:100%"><tr><th>ID Actual</th><th>Nuevo ID</th></tr>';
+        citasToRename.slice(0, 10).forEach(c => {
+          html += `<tr><td>${c.oldId}</td><td>${c.newId}</td></tr>`;
+        });
+        if (citasToRename.length > 10) html += `<tr><td>...y ${citasToRename.length - 10} más</td></tr>`;
+        html += '</table>';
+      }
+      html += '</div>';
+
+      preview.innerHTML = html;
+
+      if (recordsToRename.length > 0) {
+        document.getElementById('renameRecordsBtn').disabled = false;
+      }
+      if (citasToRename.length > 0) {
+        document.getElementById('renameCitasBtn').disabled = false;
+      }
+    });
+
+    document.getElementById('renameRecordsBtn').addEventListener('click', async function() {
+      const statusDiv = document.getElementById('status');
+      const progress = document.getElementById('progress');
+
+      statusDiv.classList.remove('hidden');
+      statusDiv.innerHTML = '<div class="status info">Iniciando renombrado...</div>';
+      progress.classList.remove('hidden');
+      progress.value = 0;
+
+      try {
+        const batch = writeBatch(db);
+        let count = 0;
+
+        // Process in chunks of 500 (Firestore batch limit)
+        for (let i = 0; i < recordsToRename.length; i += 500) {
+          const chunk = recordsToRename.slice(i, i + 500);
+          const chunkBatch = writeBatch(db);
+
+          for (const record of chunk) {
+            // Create new document with correct ID
+            const newRef = doc(db, 'medical_records', record.newId);
+            chunkBatch.set(newRef, record.data);
+
+            // Delete old document
+            const oldRef = doc(db, 'medical_records', record.oldId);
+            chunkBatch.delete(oldRef);
+          }
+
+          await chunkBatch.commit();
+          count += chunk.length;
+          progress.value = (count / recordsToRename.length) * 100;
+          statusDiv.innerHTML = `<div class="status info">Procesando... ${count}/${recordsToRename.length}</div>`;
+        }
+
+        progress.value = 100;
+        statusDiv.innerHTML = `<div class="status success">✅ ${recordsToRename.length} medical records renombrados</div>`;
+
+        setTimeout(() => {
+          progress.classList.add('hidden');
+          location.reload();
+        }, 2000);
+
+      } catch (err) {
+        console.error('Error:', err);
+        statusDiv.innerHTML = `<div class="status error">Error: ${err.message}</div>`;
+        progress.classList.add('hidden');
+      }
+    });
+
+    document.getElementById('renameCitasBtn').addEventListener('click', async function() {
+      const statusDiv = document.getElementById('status');
+      const progress = document.getElementById('progress');
+
+      statusDiv.classList.remove('hidden');
+      statusDiv.innerHTML = '<div class="status info">Iniciando renombrado de citas...</div>';
+      progress.classList.remove('hidden');
+      progress.value = 0;
+
+      try {
+        let count = 0;
+
+        for (let i = 0; i < citasToRename.length; i += 500) {
+          const chunk = citasToRename.slice(i, i + 500);
+          const chunkBatch = writeBatch(db);
+
+          for (const cita of chunk) {
+            const newRef = doc(db, 'citas', cita.newId);
+            chunkBatch.set(newRef, cita.data);
+
+            const oldRef = doc(db, 'citas', cita.oldId);
+            chunkBatch.delete(oldRef);
+          }
+
+          await chunkBatch.commit();
+          count += chunk.length;
+          progress.value = (count / citasToRename.length) * 100;
+          statusDiv.innerHTML = `<div class="status info">Procesando... ${count}/${citasToRename.length}</div>`;
+        }
+
+        progress.value = 100;
+        statusDiv.innerHTML = `<div class="status success">✅ ${citasToRename.length} citas renombradas</div>`;
+
+        setTimeout(() => {
+          progress.classList.add('hidden');
+          location.reload();
+        }, 2000);
+
+      } catch (err) {
+        console.error('Error:', err);
+        statusDiv.innerHTML = `<div class="status error">Error: ${err.message}</div>`;
+        progress.classList.add('hidden');
+      }
+    });
+  </script>
+</body>
+</html>
